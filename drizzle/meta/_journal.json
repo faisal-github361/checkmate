@@ -1,0 +1,34 @@
+{
+  "version": "7",
+  "dialect": "sqlite",
+  "entries": [
+    {
+      "idx": 0,
+      "version": "6",
+      "when": 1798122004022,
+      "tag": "0001_initial",
+      "breakpoints": true
+    },
+    {
+      "idx": 1,
+      "version": "6",
+      "when": 1798122004022,
+      "tag": "0002_chess_profile_games_online_matches",
+      "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "6",
+      "when": 1798128856653,
+      "tag": "0003_game_moves_pgn_online_expiry_presence",
+      "breakpoints": true
+    },
+    {
+      "idx": 3,
+      "version": "6",
+      "when": 1798129307329,
+      "tag": "0004_accounts_sessions_matchmaking",
+      "breakpoints": true
+    }
+  ]
+}
