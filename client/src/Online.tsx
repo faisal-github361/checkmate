@@ -1,6 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useSpaceViewer } from "@hatch/space-sdk/client";
 import {
   gameStatus,
   inCheck,
@@ -13,11 +12,8 @@ import {
   type Move,
   type PieceType,
 } from "../../server/src/chess";
-import { actionFields } from "@hatch/space-sdk/fields" with { type: "macro" };
-import type { Actions } from "../../server/src/actions";
 import { api, type ApiResponse } from "./api";
 
-const FIELDS = actionFields<typeof Actions>();
 import { Board, CapturedRow, ConfirmDialog, MoveList, PromotionPicker } from "./Board";
 import { Analysis } from "./Analysis";
 import { arNum, arSigned, buzz, categoryLabel, formatClock, formatCountdown, getPrefs, playTone, timeLabel } from "./lib";
@@ -61,7 +57,7 @@ export function Online({
   account: Account | null;
   onAuth: (token: string) => void;
 }) {
-  useSpaceViewer(); // يفعّل تحديث الصفحة عند تغير بيانات المساحة
+  // تحديث الحالة بالاستطلاع الدوري (refetchInterval) في استعلامي المباراة والطابور
   const queryClient = useQueryClient();
   const [session, setSession] = useState<{ code: string; token: string } | null>(() => loadLast());
   const [colorChoice, setColorChoice] = useState<"w" | "b" | "random">("random");
@@ -298,17 +294,17 @@ export function Online({
     prevStatusRef.current = match.status;
   }, [match]);
 
-  // تسجيل النتيجة في سجل صاحب المساحة
+  // تسجيل النتيجة في الملف المشترك (صاحب الموقع فقط، الخادم يتحقق)
   useEffect(() => {
     if (!match || !session || match.status !== "finished") return;
     const key = `${match.code}-${match.moves.length}-${match.winner}`;
     if (recordedRef.current === key) return;
     recordedRef.current = key;
     api
-      .recordOnlineResult({ code: session.code, token: session.token })
+      .recordOnlineResult({ code: session.code, token: session.token, sessionToken: sessionToken ?? undefined })
       .then(() => queryClient.invalidateQueries({ queryKey: ["state"] }))
       .catch(() => {});
-  }, [match, session, queryClient]);
+  }, [match, session, sessionToken, queryClient]);
 
   if (showAnalysis && match && myColor) {
     return (
@@ -470,7 +466,7 @@ export function Online({
               onChange={(e) => setJoinCode(e.target.value.toUpperCase())}
               placeholder="رمز المباراة"
               dir="ltr"
-              {...FIELDS.joinOnlineMatch.code}
+              required minLength={4} maxLength={12}
               className="glass-input min-w-0 flex-1 px-4 py-3 text-center text-lg font-extrabold tracking-[0.3em] uppercase placeholder:text-sm placeholder:tracking-normal placeholder:text-[var(--dim)]"
             />
             <button type="submit" disabled={join.isPending} className="btn-green px-6 py-3 text-lg">
@@ -548,7 +544,7 @@ export function Online({
     const text =
       kind === "code"
         ? match.code
-        : `تعال نلعب شطرنج في checkmate.net ♟\nافتح المساحة، ادخل قسم «أونلاين» واكتب رمز المباراة: ${match.code}\nالوقت: ${timeLabel(match.timeMinutes)} لكل لاعب. الدعوة صالحة ٣٠ دقيقة.`;
+        : `تعال نلعب شطرنج في checkmate.net ♟\nافتح الموقع، ادخل قسم «اللعب»، اختر «ضد صديق» واكتب رمز المباراة: ${match.code}\nالوقت: ${timeLabel(match.timeMinutes)} لكل لاعب. الدعوة صالحة ٣٠ دقيقة.`;
     try {
       await navigator.clipboard.writeText(text);
       setCopied(kind);

@@ -24,3 +24,4 @@ blobs/
 *secret*
 *credential*
 .DS_Store
+data/

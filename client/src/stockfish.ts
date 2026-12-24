@@ -1,7 +1,7 @@
 // محرك Stockfish 11 الحقيقي (WASM أحادي الخيط، حزمة stockfish@11.0.0 من
 // nmrugg/stockfish.js، مرخص GPL-3.0 — انظر README) يعمل في Web Worker ويتكلم UCI.
-// في بيئة تدقيق المساحة لم يكتمل تحميل الـ Worker (timeout) فاستُخدم البديل؛
-// إن تعذر تحميله في أي بيئة عرض، يرجع التحليل واللعب للمحرك المدمج ويُعرض ذلك صراحة.
+// إن تعذر تحميل الـ Worker في أي متصفح، يرجع التحليل واللعب للمحرك المدمج
+// ويُعرض اسم المحرك الفعلي صراحة في الواجهة.
 
 import engineJsSource from "stockfish/src/stockfish.js" with { type: "text" };
 import engineWasmUrl from "stockfish/src/stockfish.wasm" with { type: "file" };
@@ -39,7 +39,7 @@ function init(): Promise<boolean> {
   if (ready) return ready;
   ready = new Promise<boolean>((resolve) => {
     try {
-      // كود المحرك مضمّن نصاً (بيئة البناء تقبل حزمة JS واحدة) ويعمل من Blob Worker،
+      // كود المحرك مضمّن نصاً في الحزمة ويعمل من Blob Worker،
       // ويقرأ مسار الـ wasm من hash رابط الـ Worker
       const blob = new Blob([engineJsSource], { type: "text/javascript" });
       worker = new Worker(`${URL.createObjectURL(blob)}#${wasmUrl()}`);

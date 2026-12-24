@@ -1,6 +1,5 @@
 import { useEffect, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { SafeAreaTopScrim } from "@hatch/space-sdk/client";
 import type { Color } from "../../server/src/chess";
 import { api, type ApiResponse } from "./api";
 import { GameVsComputer, type ComputerGameConfig } from "./GameVsComputer";
@@ -176,7 +175,8 @@ export function App() {
 
   return (
     <div dir="rtl" className="min-h-screen bg-[var(--bg)] text-[var(--text)]">
-      <SafeAreaTopScrim backgroundColor="var(--bg)" />
+      {/* مساحة آمنة علوية للجوال ذي النتوء */}
+      <div aria-hidden="true" style={{ height: "env(safe-area-inset-top, 0px)" }} />
       {view.kind === "analysis" ? (
         <Analysis
           movesUci={view.moves}
@@ -749,7 +749,7 @@ function Stats({
   const queryClient = useQueryClient();
   const [confirmReset, setConfirmReset] = useState(false);
   const reset = useMutation({
-    mutationFn: () => api.resetStats({ confirm: true }),
+    mutationFn: () => api.resetStats({ sessionToken: sessionToken ?? "", confirm: true }),
     onSuccess: () => {
       setConfirmReset(false);
       queryClient.invalidateQueries({ queryKey: ["state"] });
@@ -879,11 +879,11 @@ function Stats({
         )}
       </section>
 
-      {data.isOwner && !data.account && (
+      {data.isOwner && (
         <section className="mt-8 glass-panel p-5">
-          <h3 className="font-bold">تصفير الإحصاءات</h3>
+          <h3 className="font-bold">تصفير الملف المشترك (صاحب الموقع)</h3>
           <p className="mt-1 text-sm text-[var(--dim)]">
-            يرجع التقييمات لنقطة البداية ويمسح سجل المباريات والألغاز المحلولة.
+            يرجع تقييمات الملف الذي يراه الضيوف لنقطة البداية ويمسح سجله وألغازة. حسابك الشخصي لا يتأثر.
           </p>
           {confirmReset ? (
             <ConfirmDialog

@@ -1,4 +1,4 @@
-import { defineAction, z, type ActionsModule, type Ctx } from "@hatch/space-sdk";
+import { defineAction, z, type ActionsModule, type Ctx } from "./framework";
 import { and, desc, eq, isNull, lt, ne } from "drizzle-orm";
 import { hashPassword, hashToken, newSessionToken, verifyPassword } from "./auth";
 import { ELO_START, eloNext, ratingWindow } from "./elo";
@@ -130,7 +130,7 @@ function publicAccount(row: AccountRow): z.infer<typeof accountSchema> {
 
 async function createSession(ctx: Ctx, accountId: number): Promise<string> {
   const token = newSessionToken();
-  const db = ctx.db<typeof schema>();
+  const db = ctx.db;
   await db.insert(schema.sessions).values({
     accountId,
     tokenHash: await hashToken(token),
@@ -142,7 +142,7 @@ async function createSession(ctx: Ctx, accountId: number): Promise<string> {
 /** يتحقق من توكن الجلسة ويرجع الحساب، أو null إن كان التوكن منتهياً/غير صحيح. */
 async function authAccount(ctx: Ctx, sessionToken: string | undefined): Promise<AccountRow | null> {
   if (!sessionToken) return null;
-  const db = ctx.db<typeof schema>();
+  const db = ctx.db;
   const sessions = await db
     .select()
     .from(schema.sessions)
@@ -172,6 +172,16 @@ async function requireAccount(ctx: Ctx, sessionToken: string): Promise<AccountRo
   const account = await authAccount(ctx, sessionToken);
   if (!account) throw new Error("جلستك انتهت، سجل دخولك مرة ثانية.");
   return account;
+}
+
+/**
+ * صاحب الموقع: الحساب الذي يطابق اسمه متغير البيئة OWNER_USERNAME (إن ضُبط).
+ * مبارياته وألغازة تُسجل أيضاً في الملف المشترك الذي يراه الضيوف، وهو وحده
+ * من يقدر يصفّر ذلك الملف. بدون المتغير لا يوجد صاحب، وكل لاعب بحسابه فقط.
+ */
+function isOwnerAccount(account: AccountRow | null): boolean {
+  const owner = process.env.OWNER_USERNAME?.trim().toLowerCase();
+  return Boolean(owner && account && account.usernameLower === owner);
 }
 
 // حد محاولات تسجيل الدخول الفاشلة لكل اسم مستخدم
@@ -225,7 +235,7 @@ const profileSchema = z.object({
 });
 
 async function ensureProfile(ctx: Ctx) {
-  const db = ctx.db<typeof schema>();
+  const db = ctx.db;
   const rows = await db.select().from(schema.profile).where(eq(schema.profile.id, 1));
   const existing = rows[0];
   if (existing) return existing;
@@ -356,7 +366,7 @@ function publicMatch(row: MatchRow, token?: string): z.infer<typeof matchSchema>
 }
 
 async function loadMatch(ctx: Ctx, code: string): Promise<MatchRow> {
-  const db = ctx.db<typeof schema>();
+  const db = ctx.db;
   const rows = await db
     .select()
     .from(schema.onlineMatches)
@@ -403,7 +413,7 @@ async function recordMatchForAccounts(ctx: Ctx, row: MatchRow): Promise<MatchRow
     { color: "b" as Color, accountId: row.blackAccountId, username: row.blackUsername, ratingBefore: row.blackRatingBefore },
   ];
   if (!sides.some((s) => s.accountId)) return row;
-  const db = ctx.db<typeof schema>();
+  const db = ctx.db;
   const category = categoryFor(row.timeMinutes);
   const moves = parseMoves(row);
   const sans = replaySans(moves) ?? [];
@@ -483,7 +493,7 @@ async function finishMatch(
   reason: string,
   extra?: Partial<MatchRow>,
 ) {
-  const db = ctx.db<typeof schema>();
+  const db = ctx.db;
   const [updated] = await db
     .update(schema.onlineMatches)
     .set({
@@ -504,7 +514,6 @@ async function finishMatch(
     return rows[0] ?? row;
   }
   const recorded = await recordMatchForAccounts(ctx, updated);
-  ctx.invalidateQueries();
   return recorded;
 }
 
@@ -543,7 +552,7 @@ const IDLE_QUEUE: QueueState = {
 };
 
 async function cleanupQueue(ctx: Ctx) {
-  const db = ctx.db<typeof schema>();
+  const db = ctx.db;
   const now = Date.now();
   // باحثون انقطعوا (أغلقوا الصفحة) يخرجون من الطابور
   await db
@@ -566,7 +575,7 @@ async function cleanupQueue(ctx: Ctx) {
 }
 
 async function myQueueRow(ctx: Ctx, accountId: number): Promise<QueueRow | null> {
-  const db = ctx.db<typeof schema>();
+  const db = ctx.db;
   const rows = await db
     .select()
     .from(schema.matchmakingQueue)
@@ -575,7 +584,7 @@ async function myQueueRow(ctx: Ctx, accountId: number): Promise<QueueRow | null>
 }
 
 async function queueStateFor(ctx: Ctx, account: AccountRow): Promise<QueueState> {
-  const db = ctx.db<typeof schema>();
+  const db = ctx.db;
   const row = await myQueueRow(ctx, account.id);
   if (!row) return IDLE_QUEUE;
   const searching = await db
@@ -640,7 +649,7 @@ function newMatchCode(): string {
  * والأقرب تقييماً أولاً. الادعاء بتحديثات مشروطة حتى لا يقترن لاعب بمباراتين.
  */
 async function attemptPair(ctx: Ctx, account: AccountRow): Promise<boolean> {
-  const db = ctx.db<typeof schema>();
+  const db = ctx.db;
   const mine = await myQueueRow(ctx, account.id);
   if (!mine || mine.status !== "searching") return false;
   const now = Date.now();
@@ -743,17 +752,14 @@ async function attemptPair(ctx: Ctx, account: AccountRow): Promise<boolean> {
     match = created;
   }
   if (!match) throw new Error("تعذر إنشاء مباراة المطابقة، حاول مرة ثانية.");
-  await db.batch([
-    db
-      .update(schema.matchmakingQueue)
-      .set({ matchCode: match.code, matchToken: myToken, lastSeenAt: now })
-      .where(eq(schema.matchmakingQueue.id, mine.id)),
-    db
-      .update(schema.matchmakingQueue)
-      .set({ matchCode: match.code, matchToken: opponentToken, lastSeenAt: now })
-      .where(eq(schema.matchmakingQueue.id, candidate.id)),
-  ]);
-  ctx.invalidateQueries();
+  await db
+    .update(schema.matchmakingQueue)
+    .set({ matchCode: match.code, matchToken: myToken, lastSeenAt: now })
+    .where(eq(schema.matchmakingQueue.id, mine.id));
+  await db
+    .update(schema.matchmakingQueue)
+    .set({ matchCode: match.code, matchToken: opponentToken, lastSeenAt: now })
+    .where(eq(schema.matchmakingQueue.id, candidate.id));
   return true;
 }
 
@@ -764,7 +770,7 @@ async function activeMatchmakingMatch(
 ): Promise<{ match: MatchRow; token: string } | null> {
   const row = await myQueueRow(ctx, accountId);
   if (!row || row.status !== "matched" || !row.matchCode || !row.matchToken) return null;
-  const db = ctx.db<typeof schema>();
+  const db = ctx.db;
   const matches = await db
     .select()
     .from(schema.onlineMatches)
@@ -800,7 +806,7 @@ export const Actions = {
       ),
     }),
     async handler(ctx, args) {
-      const db = ctx.db<typeof schema>();
+      const db = ctx.db;
       const account = await authAccount(ctx, args.sessionToken);
       if (account) {
         const solved = await db
@@ -816,7 +822,7 @@ export const Actions = {
         return {
           profile: accountProfile(account),
           account: publicAccount(account),
-          isOwner: ctx.viewer?.isOwner === true,
+          isOwner: isOwnerAccount(account),
           solvedPuzzleIds: solved.map((s) => s.puzzleId),
           recentGames: recent.map((g) => ({
             id: g.id,
@@ -835,7 +841,7 @@ export const Actions = {
       }
       const profile = await ensureProfile(ctx);
       const solved = await db.select().from(schema.solvedPuzzles);
-      // سجل صاحب المساحة القديم: مباريات بلا حساب مرتبط
+      // سجل الملف المشترك الذي يراه الضيوف: مباريات صاحب الموقع بلا حساب مرتبط
       const allRecent = await db
         .select()
         .from(schema.games)
@@ -845,7 +851,7 @@ export const Actions = {
       return {
         profile: publicProfile(profile),
         account: null,
-        isOwner: ctx.viewer?.isOwner === true,
+        isOwner: false,
         solvedPuzzleIds: solved.map((s) => s.puzzleId),
         recentGames: recent.map((g) => ({
           id: g.id,
@@ -875,7 +881,7 @@ export const Actions = {
       const problem = usernameProblem(args.username) ?? passwordProblem(args.password);
       if (problem) throw new Error(problem);
       const usernameLower = normalizeUsername(args.username);
-      const db = ctx.db<typeof schema>();
+      const db = ctx.db;
       const existing = await db
         .select()
         .from(schema.accounts)
@@ -895,7 +901,6 @@ export const Actions = {
         .returning();
       if (!account) throw new Error("تعذر إنشاء الحساب، حاول مرة ثانية.");
       const sessionToken = await createSession(ctx, account.id);
-      ctx.invalidateQueries();
       return { sessionToken, account: publicAccount(account) };
     },
   }),
@@ -912,7 +917,7 @@ export const Actions = {
       if (loginBlocked(usernameLower)) {
         throw new Error("محاولات دخول كثيرة، انتظر ١٠ دقائق وحاول مرة ثانية.");
       }
-      const db = ctx.db<typeof schema>();
+      const db = ctx.db;
       const rows = await db
         .select()
         .from(schema.accounts)
@@ -934,7 +939,6 @@ export const Actions = {
       }
       failedLogins.delete(usernameLower);
       const sessionToken = await createSession(ctx, account.id);
-      ctx.invalidateQueries();
       return { sessionToken, account: publicAccount(account) };
     },
   }),
@@ -944,11 +948,10 @@ export const Actions = {
     request: z.object({ sessionToken: z.string().min(1).max(200) }),
     response: z.object({ ok: z.boolean() }),
     async handler(ctx, args) {
-      const db = ctx.db<typeof schema>();
+      const db = ctx.db;
       await db
         .delete(schema.sessions)
         .where(eq(schema.sessions.tokenHash, await hashToken(args.sessionToken)));
-      ctx.invalidateQueries();
       return { ok: true };
     },
   }),
@@ -959,9 +962,8 @@ export const Actions = {
     response: z.object({ ok: z.boolean() }),
     async handler(ctx, args) {
       const account = await requireAccount(ctx, args.sessionToken);
-      const db = ctx.db<typeof schema>();
+      const db = ctx.db;
       await db.delete(schema.sessions).where(eq(schema.sessions.accountId, account.id));
-      ctx.invalidateQueries();
       return { ok: true };
     },
   }),
@@ -981,14 +983,13 @@ export const Actions = {
       }
       const problem = passwordProblem(args.newPassword);
       if (problem) throw new Error(problem);
-      const db = ctx.db<typeof schema>();
+      const db = ctx.db;
       await db
         .update(schema.accounts)
         .set({ passwordHash: await hashPassword(args.newPassword) })
         .where(eq(schema.accounts.id, account.id));
       await db.delete(schema.sessions).where(eq(schema.sessions.accountId, account.id));
       const sessionToken = await createSession(ctx, account.id);
-      ctx.invalidateQueries();
       return { sessionToken };
     },
   }),
@@ -1006,25 +1007,22 @@ export const Actions = {
       if (!(await verifyPassword(args.password, account.passwordHash))) {
         throw new Error("كلمة المرور غير صحيحة، لم يُحذف الحساب.");
       }
-      const db = ctx.db<typeof schema>();
-      await db.batch([
-        db.delete(schema.sessions).where(eq(schema.sessions.accountId, account.id)),
-        db.delete(schema.matchmakingQueue).where(eq(schema.matchmakingQueue.accountId, account.id)),
-        db
-          .delete(schema.accountSolvedPuzzles)
-          .where(eq(schema.accountSolvedPuzzles.accountId, account.id)),
-        db.delete(schema.games).where(eq(schema.games.accountId, account.id)),
-        db
-          .update(schema.onlineMatches)
-          .set({ whiteAccountId: null })
-          .where(eq(schema.onlineMatches.whiteAccountId, account.id)),
-        db
-          .update(schema.onlineMatches)
-          .set({ blackAccountId: null })
-          .where(eq(schema.onlineMatches.blackAccountId, account.id)),
-        db.delete(schema.accounts).where(eq(schema.accounts.id, account.id)),
-      ]);
-      ctx.invalidateQueries();
+      const db = ctx.db;
+      await db.delete(schema.sessions).where(eq(schema.sessions.accountId, account.id));
+      await db.delete(schema.matchmakingQueue).where(eq(schema.matchmakingQueue.accountId, account.id));
+      await db
+        .delete(schema.accountSolvedPuzzles)
+        .where(eq(schema.accountSolvedPuzzles.accountId, account.id));
+      await db.delete(schema.games).where(eq(schema.games.accountId, account.id));
+      await db
+        .update(schema.onlineMatches)
+        .set({ whiteAccountId: null })
+        .where(eq(schema.onlineMatches.whiteAccountId, account.id));
+      await db
+        .update(schema.onlineMatches)
+        .set({ blackAccountId: null })
+        .where(eq(schema.onlineMatches.blackAccountId, account.id));
+      await db.delete(schema.accounts).where(eq(schema.accounts.id, account.id));
       return { ok: true };
     },
   }),
@@ -1047,7 +1045,7 @@ export const Actions = {
         .nullable(),
     }),
     async handler(ctx, args) {
-      const db = ctx.db<typeof schema>();
+      const db = ctx.db;
       const rows = await db
         .select()
         .from(schema.accounts)
@@ -1069,7 +1067,7 @@ export const Actions = {
     async handler(ctx, args) {
       const account = await requireAccount(ctx, args.sessionToken);
       await cleanupQueue(ctx);
-      const db = ctx.db<typeof schema>();
+      const db = ctx.db;
       const category = categoryFor(args.timeMinutes);
       const rating = account[category];
       let existing = await myQueueRow(ctx, account.id);
@@ -1106,7 +1104,6 @@ export const Actions = {
         });
       }
       await attemptPair(ctx, account);
-      ctx.invalidateQueries();
       return { queue: await queueStateFor(ctx, account) };
     },
   }),
@@ -1117,7 +1114,7 @@ export const Actions = {
     response: z.object({ queue: queueStateSchema }),
     async handler(ctx, args) {
       const account = await requireAccount(ctx, args.sessionToken);
-      const db = ctx.db<typeof schema>();
+      const db = ctx.db;
       const mine = await myQueueRow(ctx, account.id);
       if (mine) {
         await db
@@ -1146,11 +1143,10 @@ export const Actions = {
     response: z.object({ queue: queueStateSchema }),
     async handler(ctx, args) {
       const account = await requireAccount(ctx, args.sessionToken);
-      const db = ctx.db<typeof schema>();
+      const db = ctx.db;
       const mine = await myQueueRow(ctx, account.id);
       if (mine?.status === "searching") {
         await db.delete(schema.matchmakingQueue).where(eq(schema.matchmakingQueue.id, mine.id));
-        ctx.invalidateQueries();
         return { queue: IDLE_QUEUE };
       }
       return { queue: await queueStateFor(ctx, account) };
@@ -1179,7 +1175,7 @@ export const Actions = {
       const category = categoryFor(args.timeMinutes);
       const opponent = COMPUTER_RATING[args.difficulty];
       const score = args.result === "win" ? 1 : args.result === "draw" ? 0.5 : 0;
-      const db = ctx.db<typeof schema>();
+      const db = ctx.db;
       const account = await authAccount(ctx, args.sessionToken);
       let recorded = false;
       let ratingDelta = 0;
@@ -1215,7 +1211,7 @@ export const Actions = {
         resultProfile = accountProfile(updated ?? account);
       }
 
-      if (ctx.viewer?.isOwner === true) {
+      if (isOwnerAccount(account)) {
         const profile = await ensureProfile(ctx);
         const current = profile[category];
         const expected = 1 / (1 + Math.pow(10, (opponent - current) / 400));
@@ -1253,7 +1249,6 @@ export const Actions = {
       if (!resultProfile) {
         resultProfile = publicProfile(await ensureProfile(ctx));
       }
-      if (recorded) ctx.invalidateQueries();
       return { recorded, ratingDelta, profile: resultProfile };
     },
   }),
@@ -1283,7 +1278,7 @@ export const Actions = {
       if (status.kind !== "checkmate" || status.winner !== attacker || attackerMoves > puzzle.mateIn) {
         throw new Error("هذا الحل لا ينهي اللغز بكش مات، لم يُسجل.");
       }
-      const db = ctx.db<typeof schema>();
+      const db = ctx.db;
       const account = await authAccount(ctx, args.sessionToken);
       let firstTime = false;
       if (account) {
@@ -1308,7 +1303,20 @@ export const Actions = {
             .where(eq(schema.accounts.id, account.id))
             .returning();
           current = updated ?? account;
-          ctx.invalidateQueries();
+          if (isOwnerAccount(account)) {
+            const shared = await db
+              .select()
+              .from(schema.solvedPuzzles)
+              .where(eq(schema.solvedPuzzles.puzzleId, args.puzzleId));
+            if (shared.length === 0) {
+              const profile = await ensureProfile(ctx);
+              await db.insert(schema.solvedPuzzles).values({ puzzleId: args.puzzleId });
+              await db
+                .update(schema.profile)
+                .set({ puzzleRating: profile.puzzleRating + 8, updatedAt: new Date() })
+                .where(eq(schema.profile.id, 1));
+            }
+          }
         }
         const solved = await db
           .select()
@@ -1320,49 +1328,32 @@ export const Actions = {
           solvedPuzzleIds: solved.map((s) => s.puzzleId),
         };
       }
+      // ضيف بلا حساب: الحل صحيح لكنه لا يُسجل، التسجيل يحتاج حساباً
       const profile = await ensureProfile(ctx);
-      const existing = await db
-        .select()
-        .from(schema.solvedPuzzles)
-        .where(eq(schema.solvedPuzzles.puzzleId, args.puzzleId));
-      let current = profile;
-      if (existing.length === 0 && ctx.viewer?.isOwner === true) {
-        firstTime = true;
-        await db.insert(schema.solvedPuzzles).values({ puzzleId: args.puzzleId });
-        const [updated] = await db
-          .update(schema.profile)
-          .set({ puzzleRating: profile.puzzleRating + 8, updatedAt: new Date() })
-          .where(eq(schema.profile.id, 1))
-          .returning();
-        current = updated ?? profile;
-        ctx.invalidateQueries();
-      }
       const solved = await db.select().from(schema.solvedPuzzles);
       return {
-        firstTime,
-        profile: publicProfile(current),
+        firstTime: false,
+        profile: publicProfile(profile),
         solvedPuzzleIds: solved.map((s) => s.puzzleId),
       };
     },
   }),
 
   resetStats: defineAction({
-    description: "يصفر سجل المباريات والألغاز ويعيد التقييمات لنقطة البداية بعد تأكيد صريح.",
-    request: z.object({ confirm: z.literal(true) }),
+    description: "يصفر الملف المشترك الذي يراه الضيوف ويعيد تقييماته لنقطة البداية، لصاحب الموقع فقط وبعد تأكيد صريح.",
+    request: z.object({ sessionToken: z.string().min(1).max(200), confirm: z.literal(true) }),
     response: z.object({ profile: profileSchema }),
-    async handler(ctx) {
-      if (ctx.viewer?.isOwner !== true) throw new Error("هذا الإجراء لصاحب المساحة فقط.");
-      const db = ctx.db<typeof schema>();
+    async handler(ctx, args) {
+      const account = await requireAccount(ctx, args.sessionToken);
+      if (!isOwnerAccount(account)) throw new Error("هذا الإجراء لصاحب الموقع فقط.");
+      const db = ctx.db;
       await ensureProfile(ctx);
-      await db.batch([
-        db.delete(schema.games).where(isNull(schema.games.accountId)),
-        db.delete(schema.solvedPuzzles),
-        db
-          .update(schema.profile)
-          .set({ ...INITIAL, wins: 0, losses: 0, draws: 0, updatedAt: new Date() })
-          .where(eq(schema.profile.id, 1)),
-      ]);
-      ctx.invalidateQueries();
+      await db.delete(schema.games).where(isNull(schema.games.accountId));
+      await db.delete(schema.solvedPuzzles);
+      await db
+        .update(schema.profile)
+        .set({ ...INITIAL, wins: 0, losses: 0, draws: 0, updatedAt: new Date() })
+        .where(eq(schema.profile.id, 1));
       const profile = await ensureProfile(ctx);
       return { profile: publicProfile(profile) };
     },
@@ -1377,27 +1368,24 @@ export const Actions = {
     response: z.object({ account: accountSchema }),
     async handler(ctx, args) {
       const account = await requireAccount(ctx, args.sessionToken);
-      const db = ctx.db<typeof schema>();
-      await db.batch([
-        db.delete(schema.games).where(eq(schema.games.accountId, account.id)),
-        db
-          .delete(schema.accountSolvedPuzzles)
-          .where(eq(schema.accountSolvedPuzzles.accountId, account.id)),
-        db.delete(schema.matchmakingQueue).where(eq(schema.matchmakingQueue.accountId, account.id)),
-        db
-          .update(schema.accounts)
-          .set({
-            rapid: ELO_START,
-            blitz: ELO_START,
-            bullet: ELO_START,
-            puzzleRating: 1005,
-            wins: 0,
-            losses: 0,
-            draws: 0,
-          })
-          .where(eq(schema.accounts.id, account.id)),
-      ]);
-      ctx.invalidateQueries();
+      const db = ctx.db;
+      await db.delete(schema.games).where(eq(schema.games.accountId, account.id));
+      await db
+        .delete(schema.accountSolvedPuzzles)
+        .where(eq(schema.accountSolvedPuzzles.accountId, account.id));
+      await db.delete(schema.matchmakingQueue).where(eq(schema.matchmakingQueue.accountId, account.id));
+      await db
+        .update(schema.accounts)
+        .set({
+          rapid: ELO_START,
+          blitz: ELO_START,
+          bullet: ELO_START,
+          puzzleRating: 1005,
+          wins: 0,
+          losses: 0,
+          draws: 0,
+        })
+        .where(eq(schema.accounts.id, account.id));
       const rows = await db
         .select()
         .from(schema.accounts)
@@ -1415,7 +1403,7 @@ export const Actions = {
     }),
     response: z.object({ match: matchSchema, token: z.string() }),
     async handler(ctx, args) {
-      const db = ctx.db<typeof schema>();
+      const db = ctx.db;
       const account = await authAccount(ctx, args.sessionToken);
       const hostColor: Color =
         args.color === "random" ? (Math.random() < 0.5 ? "w" : "b") : args.color;
@@ -1464,7 +1452,6 @@ export const Actions = {
         row = created;
       }
       if (!row) throw new Error("تعذر إنشاء المباراة، حاول مرة ثانية.");
-      ctx.invalidateQueries();
       return { match: publicMatch(row, token), token };
     },
   }),
@@ -1495,7 +1482,7 @@ export const Actions = {
         throw new Error("هذه مباراتك أنت، ما تقدر تلعب ضد نفسك.");
       }
       const token = crypto.randomUUID();
-      const db = ctx.db<typeof schema>();
+      const db = ctx.db;
       const [updated] = await db
         .update(schema.onlineMatches)
         .set({
@@ -1524,7 +1511,6 @@ export const Actions = {
         })
         .where(eq(schema.onlineMatches.id, row.id))
         .returning();
-      ctx.invalidateQueries();
       const finalRow = updated ?? row;
       return { match: publicMatch(finalRow, token), token };
     },
@@ -1543,7 +1529,7 @@ export const Actions = {
         const isWhite = row.whiteToken === args.token;
         const lastSeen = isWhite ? row.whiteLastSeenAt : row.blackLastSeenAt;
         if (!lastSeen || Date.now() - lastSeen > 8000) {
-          const db = ctx.db<typeof schema>();
+          const db = ctx.db;
           const [updated] = await db
             .update(schema.onlineMatches)
             .set(isWhite ? { whiteLastSeenAt: Date.now() } : { blackLastSeenAt: Date.now() })
@@ -1575,13 +1561,12 @@ export const Actions = {
       if (parseMoves(row).length > 0) {
         throw new Error("بدأت المباراة، الإلغاء متاح قبل النقلة الأولى فقط. يمكنك الاستسلام.");
       }
-      const db = ctx.db<typeof schema>();
+      const db = ctx.db;
       const [updated] = await db
         .update(schema.onlineMatches)
         .set({ status: "cancelled", endReason: "أُلغيت قبل البداية", drawOfferBy: null, updatedAt: new Date() })
         .where(eq(schema.onlineMatches.id, row.id))
         .returning();
-      ctx.invalidateQueries();
       return { match: publicMatch(updated ?? row, args.token) };
     },
   }),
@@ -1637,7 +1622,7 @@ export const Actions = {
         counts.set(key, (counts.get(key) ?? 0) + 1);
       }
       const repeated = (counts.get(positionKey(next)) ?? 0) >= 3;
-      const db = ctx.db<typeof schema>();
+      const db = ctx.db;
       const base = {
         fen: toFen(next),
         movesJson: JSON.stringify(moves),
@@ -1669,7 +1654,6 @@ export const Actions = {
           .where(eq(schema.onlineMatches.id, row.id))
           .returning();
         finalRow = updated ?? row;
-        ctx.invalidateQueries();
       }
       return { match: publicMatch(finalRow, args.token) };
     },
@@ -1703,7 +1687,7 @@ export const Actions = {
       const row = await loadMatch(ctx, args.code);
       const color = colorForToken(row, args.token);
       if (row.status !== "active") throw new Error("المباراة ليست جارية الآن.");
-      const db = ctx.db<typeof schema>();
+      const db = ctx.db;
       if (args.action === "accept") {
         if (!row.drawOfferBy || row.drawOfferBy === color) {
           throw new Error("لا يوجد عرض تعادل من خصمك.");
@@ -1719,7 +1703,6 @@ export const Actions = {
         })
         .where(eq(schema.onlineMatches.id, row.id))
         .returning();
-      ctx.invalidateQueries();
       return { match: publicMatch(updated ?? row, args.token) };
     },
   }),
@@ -1786,7 +1769,7 @@ export const Actions = {
         throw new Error("إعادة المباراة متاحة بعد انتهائها وبوجود لاعبين.");
       }
       const ms = row.timeMinutes * 60 * 1000;
-      const db = ctx.db<typeof schema>();
+      const db = ctx.db;
       // تقييما الحسابين الحاليان أساس حساب Elo للمباراة الجديدة
       const category = categoryFor(row.timeMinutes);
       const ratingOf = async (accountId: number | null): Promise<number | null> => {
@@ -1828,23 +1811,24 @@ export const Actions = {
         })
         .where(eq(schema.onlineMatches.id, row.id))
         .returning();
-      ctx.invalidateQueries();
       return { match: publicMatch(updated ?? row, args.token) };
     },
   }),
 
   recordOnlineResult: defineAction({
-    description: "يسجل نتيجة مباراة أونلاين منتهية في سجل صاحب المساحة مرة واحدة.",
+    description: "يسجل نتيجة مباراة أونلاين منتهية في الملف المشترك مرة واحدة، لصاحب الموقع فقط.",
     request: z.object({
       code: z.string().trim().min(4).max(12),
       token: z.string().min(1).max(80),
+      sessionToken: z.string().max(200).optional(),
     }),
     response: z.object({ recorded: z.boolean() }),
     async handler(ctx, args) {
       const row = await loadMatch(ctx, args.code);
       const color = colorForToken(row, args.token);
+      const account = await authAccount(ctx, args.sessionToken);
       if (
-        ctx.viewer?.isOwner !== true ||
+        !isOwnerAccount(account) ||
         row.status !== "finished" ||
         row.recordedForOwner === 1 ||
         !row.winner
@@ -1855,34 +1839,31 @@ export const Actions = {
       const onlineMoves = parseMoves(row);
       const onlineSans = replaySans(onlineMoves) ?? [];
       const profile = await ensureProfile(ctx);
-      const db = ctx.db<typeof schema>();
-      await db.batch([
-        db.insert(schema.games).values({
-          mode: "online",
-          result,
-          detail: `ضد صديق · ${row.timeMinutes} دقائق · ${row.endReason ?? ""}`.trim(),
-          movesCount: onlineMoves.length,
-          movesJson: JSON.stringify(onlineMoves),
-          pgn: pgnFor(onlineSans),
-          playerColor: color,
-          timeMinutes: row.timeMinutes,
-          ratingDelta: 0,
-        }),
-        db
-          .update(schema.profile)
-          .set({
-            wins: profile.wins + (result === "win" ? 1 : 0),
-            losses: profile.losses + (result === "loss" ? 1 : 0),
-            draws: profile.draws + (result === "draw" ? 1 : 0),
-            updatedAt: new Date(),
-          })
-          .where(eq(schema.profile.id, 1)),
-        db
-          .update(schema.onlineMatches)
-          .set({ recordedForOwner: 1 })
-          .where(eq(schema.onlineMatches.id, row.id)),
-      ]);
-      ctx.invalidateQueries();
+      const db = ctx.db;
+      await db.insert(schema.games).values({
+        mode: "online",
+        result,
+        detail: `ضد صديق · ${row.timeMinutes} دقائق · ${row.endReason ?? ""}`.trim(),
+        movesCount: onlineMoves.length,
+        movesJson: JSON.stringify(onlineMoves),
+        pgn: pgnFor(onlineSans),
+        playerColor: color,
+        timeMinutes: row.timeMinutes,
+        ratingDelta: 0,
+      });
+      await db
+        .update(schema.profile)
+        .set({
+          wins: profile.wins + (result === "win" ? 1 : 0),
+          losses: profile.losses + (result === "loss" ? 1 : 0),
+          draws: profile.draws + (result === "draw" ? 1 : 0),
+          updatedAt: new Date(),
+        })
+        .where(eq(schema.profile.id, 1));
+      await db
+        .update(schema.onlineMatches)
+        .set({ recordedForOwner: 1 })
+        .where(eq(schema.onlineMatches.id, row.id));
       return { recorded: true };
     },
   }),

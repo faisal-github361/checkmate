@@ -67,7 +67,7 @@ export const matchmakingQueue = sqliteTable("matchmaking_queue", {
   lastSeenAt: integer("last_seen_at").notNull(),
 });
 
-// ألغاز حلها صاحب حساب (منفصلة عن سجل صاحب المساحة القديم).
+// ألغاز حلها صاحب حساب (منفصلة عن سجل الملف المشترك الذي يراه الضيوف).
 export const accountSolvedPuzzles = sqliteTable("account_solved_puzzles", {
   accountId: integer("account_id").notNull(),
   puzzleId: text("puzzle_id").notNull(),

@@ -1,12 +1,9 @@
 import { useState, type FormEvent } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { actionFields } from "@hatch/space-sdk/fields" with { type: "macro" };
-import type { Actions } from "../../server/src/actions";
 import { api, type ApiResponse } from "./api";
 import { arNum } from "./lib";
 import { ConfirmDialog } from "./Board";
 
-const FIELDS = actionFields<typeof Actions>();
 
 export type Account = NonNullable<ApiResponse<typeof api, "getState">["account"]>;
 
@@ -120,7 +117,7 @@ export function AuthPanel({
             placeholder="مثال: chess_player"
             autoComplete="username"
             dir="ltr"
-            {...FIELDS.register.username}
+            required minLength={3} maxLength={20}
             className="glass-input w-full px-4 py-3 text-left font-semibold"
           />
           {mode === "register" && (
@@ -141,7 +138,7 @@ export function AuthPanel({
             placeholder="••••••••"
             autoComplete={mode === "register" ? "new-password" : "current-password"}
             dir="ltr"
-            {...FIELDS.register.password}
+            required minLength={8} maxLength={72}
             className="glass-input w-full px-4 py-3 text-left font-semibold"
           />
           {mode === "register" && (
@@ -346,7 +343,7 @@ export function AccountCard({
               onChange={(e) => setCurrentPassword(e.target.value)}
               autoComplete="current-password"
               dir="ltr"
-              {...FIELDS.changePassword.currentPassword}
+              required maxLength={72}
               className="glass-input w-full px-4 py-3 text-left font-semibold"
             />
           </div>
@@ -361,7 +358,7 @@ export function AccountCard({
               onChange={(e) => setNewPassword(e.target.value)}
               autoComplete="new-password"
               dir="ltr"
-              {...FIELDS.changePassword.newPassword}
+              required minLength={8} maxLength={72}
               className="glass-input w-full px-4 py-3 text-left font-semibold"
             />
             <p className="mt-1 text-xs text-[var(--dim)]">
@@ -406,7 +403,7 @@ export function AccountCard({
               onChange={(e) => setDeletePassword(e.target.value)}
               autoComplete="current-password"
               dir="ltr"
-              {...FIELDS.deleteAccount.password}
+              required maxLength={72}
               className="glass-input w-full px-4 py-3 text-left font-semibold"
             />
             <div className="grid grid-cols-2 gap-2">
@@ -484,7 +481,7 @@ export function PublicProfileLookup() {
           onChange={(e) => setUsername(e.target.value)}
           placeholder="اسم المستخدم"
           dir="ltr"
-          {...FIELDS.getPublicProfile.username}
+          required maxLength={20}
           className="glass-input min-w-0 flex-1 px-4 py-3 text-left font-semibold"
         />
         <button type="submit" disabled={lookup.isPending} className="btn-green px-6 py-3">
