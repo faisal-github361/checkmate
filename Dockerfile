@@ -2,14 +2,14 @@
 # مرحلة بناء تبني الواجهة، ومرحلة تشغيل خفيفة فيها الخادم وقاعدة SQLite.
 # البيانات على Volume يُركَّب على /data (انظر README).
 
-FROM oven/bun:1.3 AS build
+FROM oven/bun:latest AS build
 WORKDIR /app
 COPY package.json bun.lock ./
 RUN bun install --frozen-lockfile
 COPY . .
 RUN bun run build
 
-FROM oven/bun:1.3 AS runtime
+FROM oven/bun:latest AS runtime
 WORKDIR /app
 ENV NODE_ENV=production \
     PORT=3000 \
