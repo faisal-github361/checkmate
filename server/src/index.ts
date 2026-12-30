@@ -37,18 +37,125 @@ function json(body: unknown, status = 200): Response {
   return Response.json(body, { status, headers: SECURITY_HEADERS });
 }
 
-async function handleAction(req: Request): Promise<Response> {
+// ---------- in-memory rate limiting ----------
+// Sliding window per key; single-instance deployment, entries expire with
+// their window. Login keeps its per-username failed-attempt limit in
+// actions.ts too — this layer adds the IP dimension and caps creation spam.
+const rateBuckets = new Map<string, number[]>();
+function rateLimited(key: string, limit: number, windowMs: number): boolean {
+  const now = Date.now();
+  const list = (rateBuckets.get(key) ?? []).filter((t) => now - t < windowMs);
+  if (list.length >= limit) {
+    rateBuckets.set(key, list);
+    return true;
+  }
+  list.push(now);
+  rateBuckets.set(key, list);
+  if (rateBuckets.size > 5000) {
+    for (const [k, v] of rateBuckets) {
+      if (v.every((t) => now - t >= windowMs)) rateBuckets.delete(k);
+    }
+  }
+  return false;
+}
+
+type RateRule = { limit: number; windowMs: number; key: (ip: string, args: Record<string, unknown>) => string; message: string };
+const RATE_RULES: Record<string, RateRule> = {
+  login: {
+    limit: 10,
+    windowMs: 10 * 60 * 1000,
+    key: (ip, args) => `login:${ip}:${String(args.username ?? "").toLowerCase().slice(0, 64)}`,
+    message: "محاولات دخول كثيرة، انتظر ١٠ دقائق وحاول مرة ثانية.",
+  },
+  register: {
+    limit: 5,
+    windowMs: 60 * 60 * 1000,
+    key: (ip) => `register:${ip}`,
+    message: "أنشأت حسابات كثيرة، انتظر ساعة وحاول مرة ثانية.",
+  },
+  createOnlineMatch: {
+    limit: 20,
+    windowMs: 10 * 60 * 1000,
+    key: (ip, args) => `match:${String(args.sessionToken ?? ip).slice(0, 64)}`,
+    message: "أنشأت مباريات كثيرة بسرعة، انتظر قليلاً وحاول مرة ثانية.",
+  },
+  findMatch: {
+    limit: 30,
+    windowMs: 10 * 60 * 1000,
+    key: (ip, args) => `find:${String(args.sessionToken ?? ip).slice(0, 64)}`,
+    message: "طلبات بحث كثيرة بسرعة، انتظر قليلاً وحاول مرة ثانية.",
+  },
+  onlineMove: {
+    // Generous: bullet games move fast; this only stops scripted spam.
+    limit: 180,
+    windowMs: 60 * 1000,
+    key: (ip, args) => `move:${String(args.token ?? ip).slice(0, 64)}`,
+    message: "نقلات كثيرة بسرعة غير طبيعية، انتظر دقيقة وحاول مرة ثانية.",
+  },
+  joinOnlineMatch: {
+    limit: 30,
+    windowMs: 10 * 60 * 1000,
+    key: (ip) => `join:${ip}`,
+    message: "محاولات انضمام كثيرة، انتظر قليلاً وحاول مرة ثانية.",
+  },
+};
+
+const MAX_BODY_BYTES = 256 * 1024;
+
+async function handleAction(
+  req: Request,
+  srv: { requestIP: (r: Request) => { address: string } | null },
+): Promise<Response> {
   const length = Number(req.headers.get("content-length") ?? 0);
-  if (length > 256 * 1024) return json({ error: "الطلب كبير جداً." }, 413);
+  if (length > MAX_BODY_BYTES) return json({ error: "الطلب كبير جداً." }, 413);
+  // Streamed cap too, so a chunked body without content-length can't bypass it.
+  let text = "";
+  if (req.body) {
+    const reader = req.body.getReader();
+    const chunks: Uint8Array[] = [];
+    let total = 0;
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      total += value.length;
+      if (total > MAX_BODY_BYTES) {
+        await reader.cancel().catch(() => {});
+        return json({ error: "الطلب كبير جداً." }, 413);
+      }
+      chunks.push(value);
+    }
+    text = new TextDecoder().decode(
+      chunks.reduce((acc, c) => {
+        const merged = new Uint8Array(acc.length + c.length);
+        merged.set(acc);
+        merged.set(c, acc.length);
+        return merged;
+      }, new Uint8Array()),
+    );
+  }
   let payload: { action?: unknown; args?: unknown };
   try {
-    payload = (await req.json()) as typeof payload;
+    payload = JSON.parse(text) as typeof payload;
   } catch {
     return json({ error: "طلب غير صالح." }, 400);
   }
   const name = typeof payload.action === "string" ? payload.action : "";
   const action = actions[name];
   if (!action) return json({ error: "إجراء غير معروف." }, 404);
+  const rule = RATE_RULES[name];
+  if (rule) {
+    const ip =
+      req.headers.get("x-forwarded-for")?.split(",")[0]?.trim() ||
+      srv.requestIP(req)?.address ||
+      "unknown";
+    const args =
+      payload.args && typeof payload.args === "object" && !Array.isArray(payload.args)
+        ? (payload.args as Record<string, unknown>)
+        : {};
+    if (rateLimited(rule.key(ip, args), rule.limit, rule.windowMs)) {
+      return json({ error: rule.message }, 429);
+    }
+  }
   const parsed = action.request.safeParse(payload.args ?? {});
   if (!parsed.success) {
     return json({ error: "بيانات الطلب غير صالحة، حدّث الصفحة وحاول مرة ثانية." }, 400);
@@ -101,12 +208,12 @@ async function serveStatic(pathname: string): Promise<Response> {
 const server = Bun.serve({
   port,
   hostname: "0.0.0.0",
-  async fetch(req) {
+  async fetch(req, srv) {
     const url = new URL(req.url);
     if (url.pathname === "/healthz") return json({ ok: true });
     if (url.pathname === "/api/actions") {
       if (req.method !== "POST") return json({ error: "طريقة غير مدعومة." }, 405);
-      return handleAction(req);
+      return handleAction(req, srv);
     }
     if (url.pathname.startsWith("/api/")) return json({ error: "غير موجود." }, 404);
     if (req.method !== "GET" && req.method !== "HEAD") {
