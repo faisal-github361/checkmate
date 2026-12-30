@@ -64,7 +64,9 @@ const RATE_RULES: Record<string, RateRule> = {
   login: {
     limit: 10,
     windowMs: 10 * 60 * 1000,
-    key: (ip, args) => `login:${ip}:${String(args.username ?? "").toLowerCase().slice(0, 64)}`,
+    // Keyed by account (not IP) so rotating source IPs can't bypass it;
+    // actions.ts separately limits failed attempts per username too.
+    key: (_ip, args) => `login:${String(args.username ?? "").toLowerCase().slice(0, 64)}`,
     message: "محاولات دخول كثيرة، انتظر ١٠ دقائق وحاول مرة ثانية.",
   },
   register: {
